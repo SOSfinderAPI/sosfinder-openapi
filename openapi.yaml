@@ -1,0 +1,632 @@
+openapi: 3.1.0
+info:
+  title: SOSfinder API
+  version: 1.0.0
+  summary: US business registry search, UCC liens, sanctions screening and KYB.
+  description: |
+    Search the official business registry of any US state or DC, find UCC liens
+    in 32 states, screen names against sanctions lists, and run a KYB report.
+
+    Fields a state doesn't publish come back `null` (or `[]` for lists).
+
+    Get a key at https://www.sosfinder.com/signup. The free plan includes 50
+    lookups a month.
+  contact:
+    name: SOSfinder support
+    email: support@sosfinder.com
+    url: https://www.sosfinder.com/docs
+  license:
+    name: MIT
+    identifier: MIT
+externalDocs:
+  url: https://www.sosfinder.com/docs
+servers:
+  - url: https://api.sosfinder.com
+security:
+  - apiKey: []
+  - bearer: []
+tags:
+  - name: Companies
+    description: Company records from state business registries.
+  - name: UCC liens
+    description: Liens lenders have filed against a business or person.
+  - name: Sanctions
+    description: US, UN and UK sanctions lists.
+  - name: KYB
+    description: Every check on a business in one report.
+  - name: Account
+    description: Your plan and credits.
+
+paths:
+  /search:
+    get:
+      operationId: searchBusiness
+      tags: [Companies]
+      summary: Search a state's business registry
+      description: |
+        Costs 1 credit. No match answers 200 with `success: false`. An
+        unsupported state answers 200 with `ErrorMessage`.
+      parameters:
+        - $ref: '#/components/parameters/State'
+        - name: business_name
+          in: query
+          required: true
+          description: The business name, or a registry ID when `by` is set.
+          schema: { type: string }
+          example: Ball Corporation
+        - name: by
+          in: query
+          description: |
+            Set to the state's ID field to look one record up directly, such as
+            `documentNumber` (FL), `entityId` (CO) or `fileNumber` (DE).
+          schema: { type: string, default: name }
+      responses:
+        '200':
+          description: The best match and similar names
+          headers:
+            x-credits-charged: { $ref: '#/components/headers/CreditsCharged' }
+            x-credits-remaining: { $ref: '#/components/headers/CreditsRemaining' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SearchResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '402': { $ref: '#/components/responses/PaymentRequired' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /document:
+    get:
+      operationId: getDocument
+      tags: [Companies]
+      summary: Download a filing from the business registry
+      description: |
+        Costs 1 credit. Use the document URLs from `/search` exactly as
+        returned; don't build the ID yourself.
+      parameters:
+        - $ref: '#/components/parameters/State'
+        - name: id
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The filing
+          content:
+            application/pdf: {}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '402': { $ref: '#/components/responses/PaymentRequired' }
+        '404': { $ref: '#/components/responses/Failed' }
+        '503': { $ref: '#/components/responses/Failed' }
+
+  /ucc/search:
+    get:
+      operationId: searchUcc
+      tags: [UCC liens]
+      summary: Search UCC liens
+      description: |
+        Costs 1 credit per search, however many liens come back. A UCC-1
+        against a company is filed where the company was formed, so search
+        that state by its exact legal name.
+      parameters:
+        - $ref: '#/components/parameters/State'
+        - name: value
+          in: query
+          required: true
+          description: |
+            A debtor or secured party name, or a file number. Write people as
+            "Last, First Middle".
+          schema: { type: string }
+          example: Ball Corporation
+        - name: by
+          in: query
+          description: What `value` is. `/ucc/states` lists what each state allows.
+          schema:
+            type: string
+            enum: [debtor, securedParty, fileNumber]
+            default: debtor
+        - name: debtor_type
+          in: query
+          schema:
+            type: string
+            enum: [organization, individual]
+            default: organization
+        - name: include_lapsed
+          in: query
+          description: Also return filings past their lapse date.
+          schema: { type: boolean, default: false }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+      responses:
+        '200':
+          description: The liens found
+          headers:
+            x-credits-charged: { $ref: '#/components/headers/CreditsCharged' }
+            x-credits-remaining: { $ref: '#/components/headers/CreditsRemaining' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UccResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '402': { $ref: '#/components/responses/PaymentRequired' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /ucc/document:
+    get:
+      operationId: getUccDocument
+      tags: [UCC liens]
+      summary: Download a UCC filing image
+      description: |
+        Costs 1 credit. Use the document URLs from `/ucc/search` exactly as
+        returned.
+      parameters:
+        - $ref: '#/components/parameters/State'
+        - name: id
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The filing image. TIFF in Florida, PDF elsewhere.
+          content:
+            application/pdf: {}
+            image/tiff: {}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '402': { $ref: '#/components/responses/PaymentRequired' }
+
+  /ucc/states:
+    get:
+      operationId: listUccStates
+      tags: [UCC liens]
+      summary: List the states UCC search covers
+      description: Free. No key needed.
+      security: []
+      responses:
+        '200':
+          description: The states, and what each can search by
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, states]
+                properties:
+                  count: { type: integer }
+                  states:
+                    type: array
+                    items: { $ref: '#/components/schemas/UccState' }
+
+  /sanctions/screen:
+    post:
+      operationId: screenSanctions
+      tags: [Sanctions]
+      summary: Screen a name against sanctions lists
+      description: |
+        Costs 1 credit. Hits are potential matches for a person to review. When
+        `complete` is false a list couldn't be loaded: that isn't a clean
+        result, and it isn't charged.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SanctionsRequest' }
+            example: { name: Rosneft Oil Company }
+      responses:
+        '200':
+          description: The potential matches, best score first
+          headers:
+            x-credits-charged: { $ref: '#/components/headers/CreditsCharged' }
+            x-credits-remaining: { $ref: '#/components/headers/CreditsRemaining' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SanctionsResult' }
+        '400': { $ref: '#/components/responses/Failed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '402': { $ref: '#/components/responses/PaymentRequired' }
+        '503': { $ref: '#/components/responses/Failed' }
+
+  /sanctions/lists:
+    get:
+      operationId: listSanctionsLists
+      tags: [Sanctions]
+      summary: List the sanctions lists screened
+      description: Free. No key needed.
+      security: []
+      responses:
+        '200':
+          description: Each list, with its entry count and last update
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, lists]
+                properties:
+                  success: { type: boolean }
+                  lists:
+                    type: array
+                    items: { $ref: '#/components/schemas/SanctionsList' }
+
+  /kyb/verify:
+    post:
+      operationId: verifyBusiness
+      tags: [KYB]
+      summary: Run a KYB report
+      description: |
+        Checks registration, standing, the name, address and people you give,
+        UCC liens and sanctions in one call. Costs 8 credits where it can check
+        UCC liens and 5 elsewhere; free when the state's registry can't be
+        searched. Usually takes 5 to 60 seconds.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/KybRequest' }
+            example: { name: Ball Corporation, state: CO }
+      responses:
+        '200':
+          description: The report
+          headers:
+            x-credits-charged: { $ref: '#/components/headers/CreditsCharged' }
+            x-credits-remaining: { $ref: '#/components/headers/CreditsRemaining' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KybReport' }
+        '400': { $ref: '#/components/responses/Failed' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '402': { $ref: '#/components/responses/PaymentRequired' }
+
+  /usage:
+    get:
+      operationId: getUsage
+      tags: [Account]
+      summary: Your plan and credits left
+      description: Free. Still answers when you're out of credits.
+      responses:
+        '200':
+          description: Plan, credits and overage
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Usage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { $ref: '#/components/responses/Failed' }
+
+components:
+  securitySchemes:
+    apiKey: { type: apiKey, in: header, name: x-api-key }
+    bearer: { type: http, scheme: bearer }
+
+  headers:
+    CreditsCharged:
+      description: Credits this request used.
+      schema: { type: integer }
+    CreditsRemaining:
+      description: Credits left after this request.
+      schema: { type: integer }
+
+  parameters:
+    State:
+      name: state
+      in: query
+      required: true
+      description: Two-letter code or full name.
+      schema: { type: string }
+      example: CO
+
+  responses:
+    Unauthorized:
+      description: The API key is missing, unknown or revoked
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PaymentRequired:
+      description: |
+        No credits left, or a key that isn't accepted. When the text says "Rate
+        limit exceeded", slow down and retry.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unprocessable:
+      description: A parameter is missing or malformed
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ValidationError' }
+    Failed:
+      description: The request couldn't be carried out. `error` says why.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+    ValidationError:
+      type: object
+      properties:
+        detail:
+          type: array
+          items:
+            type: object
+            properties:
+              loc: { type: array, items: { type: [string, integer] } }
+              msg: { type: string }
+
+    SearchResult:
+      type: object
+      properties:
+        state: { type: string }
+        stateName: { type: string }
+        success: { type: boolean, description: True when a record came back. }
+        query: { type: string }
+        searchBy: { type: string }
+        count: { type: integer }
+        bestMatch:
+          oneOf:
+            - $ref: '#/components/schemas/Business'
+            - type: 'null'
+        results:
+          type: array
+          description: The best match first, then similar names.
+          items: { $ref: '#/components/schemas/Business' }
+        error: { type: [string, 'null'] }
+        blocked:
+          type: boolean
+          description: The state's site didn't answer. Not charged; try again shortly.
+        ErrorMessage:
+          type: string
+          description: Sent alone when the input is wrong, such as an unsupported state.
+
+    Business:
+      type: object
+      description: One company. The most used fields; more come back than are listed here.
+      required: [name]
+      properties:
+        name: { type: string }
+        entityId: { type: [string, 'null'], description: The state's public ID. }
+        status: { type: [string, 'null'], description: As the state words it. }
+        entityType: { type: [string, 'null'] }
+        standing: { type: [string, 'null'] }
+        formationDate: { type: [string, 'null'], description: As the state formats it. }
+        jurisdiction: { type: [string, 'null'] }
+        registeredAgentName: { type: [string, 'null'] }
+        registeredAgentAddress: { type: [string, 'null'] }
+        principalOfficeAddress: { type: [string, 'null'] }
+        mailingAddress: { type: [string, 'null'] }
+        fictitiousName: { type: [string, 'null'], description: 'Current trade names, joined with "; ".' }
+        officers:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: [string, 'null'] }
+              title: { type: [string, 'null'] }
+              address: { type: [string, 'null'] }
+        filings:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: [string, 'null'] }
+              date: { type: [string, 'null'] }
+              id: { type: [string, 'null'] }
+        documents:
+          type: array
+          items: { $ref: '#/components/schemas/Document' }
+        sosUrl: { type: [string, 'null'], description: The record on the state's site. }
+
+    Document:
+      type: object
+      properties:
+        title: { type: [string, 'null'] }
+        url: { type: [string, 'null'] }
+
+    UccResult:
+      type: object
+      properties:
+        state: { type: string }
+        stateName: { type: string }
+        success: { type: boolean, description: True when at least one lien came back. }
+        count: { type: integer }
+        total: { type: integer, description: Liens the state matched. }
+        truncated: { type: boolean, description: The state matched more than `limit`. }
+        searchedAs: { type: [string, 'null'], description: The name key the state searched with. }
+        throughDate: { type: [string, 'null'] }
+        notice: { type: [string, 'null'] }
+        results:
+          type: array
+          items: { $ref: '#/components/schemas/Lien' }
+        error: { type: [string, 'null'] }
+        blocked: { type: boolean, description: The state didn't answer. Not charged. }
+
+    Lien:
+      type: object
+      required: [fileNumber]
+      properties:
+        fileNumber: { type: string }
+        filingType: { type: [string, 'null'] }
+        lienType:
+          type: string
+          enum: [ucc, federal_tax_lien, state_lien, judgment_lien, farm_products, other_lien]
+        status: { type: [string, 'null'] }
+        isActive: { type: [boolean, 'null'], description: Null when it can't be told. }
+        filingDate: { type: [string, 'null'], description: YYYY-MM-DD }
+        lapseDate: { type: [string, 'null'], description: 'YYYY-MM-DD, after any continuations' }
+        debtors: { type: array, items: { $ref: '#/components/schemas/Party' } }
+        securedParties: { type: array, items: { $ref: '#/components/schemas/Party' } }
+        collateral: { type: [string, 'null'] }
+        history:
+          type: array
+          description: Every filing on the lien, oldest first.
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum: [initial, amendment, continuation, termination, assignment, correction, other]
+              type: { type: [string, 'null'] }
+              fileNumber: { type: [string, 'null'] }
+              date: { type: [string, 'null'] }
+              documents: { type: array, items: { $ref: '#/components/schemas/Document' } }
+        documents: { type: array, items: { $ref: '#/components/schemas/Document' } }
+        sourceUrl: { type: [string, 'null'] }
+
+    Party:
+      type: object
+      properties:
+        name: { type: [string, 'null'] }
+        address: { type: [string, 'null'] }
+        city: { type: [string, 'null'] }
+        state: { type: [string, 'null'] }
+        zip: { type: [string, 'null'] }
+        role: { type: [string, 'null'] }
+
+    UccState:
+      type: object
+      properties:
+        state: { type: string }
+        stateName: { type: string }
+        searchBy: { type: array, items: { type: string, enum: [debtor, securedParty, fileNumber] } }
+        debtorTypes: { type: array, items: { type: string } }
+        documents: { type: boolean }
+        source:
+          type: object
+          properties:
+            name: { type: string }
+            url: { type: string }
+            kind: { type: string }
+
+    SanctionsRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 300, description: 'Any word order.' }
+        type: { type: string, enum: [any, entity, individual, vessel, aircraft], default: any }
+        lists:
+          description: 'List codes, or groups: all, us, ofac, bis, state, un, uk.'
+          oneOf:
+            - { type: string }
+            - { type: array, items: { type: string } }
+        minScore: { type: number, minimum: 0.7, maximum: 1, default: 0.85 }
+        dateOfBirth:
+          type: string
+          description: YYYY or YYYY-MM-DD. Marks hits as match or mismatch; doesn't filter.
+        limit: { type: integer, minimum: 1, maximum: 50, default: 10 }
+
+    SanctionsResult:
+      type: object
+      properties:
+        success: { type: boolean }
+        matchCount: { type: integer }
+        results: { type: array, items: { $ref: '#/components/schemas/SanctionsHit' } }
+        complete: { type: boolean, description: False when a list couldn't be loaded. }
+        unavailableLists: { type: array, items: { type: string } }
+        lists: { type: array, items: { $ref: '#/components/schemas/SanctionsList' } }
+        screenedAt: { type: string, format: date-time }
+        notice: { type: string }
+
+    SanctionsHit:
+      type: object
+      properties:
+        score: { type: number }
+        matchedName: { type: string }
+        matchedAlias: { type: boolean }
+        dateOfBirthCheck: { type: [string, 'null'], enum: [match, mismatch, null] }
+        id: { type: string }
+        list: { type: string }
+        listName: { type: string }
+        authority: { type: string }
+        type: { type: [string, 'null'] }
+        name: { type: string }
+        aliases: { type: array, items: { type: string } }
+        programs: { type: array, items: { type: string } }
+        addresses: { type: array, items: { type: string } }
+        countries: { type: array, items: { type: string } }
+        datesOfBirth: { type: array, items: { type: string } }
+        nationalities: { type: array, items: { type: string } }
+        sourceUrl: { type: [string, 'null'] }
+
+    SanctionsList:
+      type: object
+      properties:
+        code: { type: string }
+        name: { type: string }
+        authority: { type: string }
+        searched: { type: boolean }
+        source: { type: [string, 'null'] }
+        entries: { type: [integer, 'null'] }
+        listUpdatedAt: { type: [string, 'null'] }
+        fetchedAt: { type: [string, 'null'] }
+
+    KybRequest:
+      type: object
+      required: [name, state]
+      properties:
+        name: { type: string, description: The legal business name. }
+        state: { type: string, description: The state where it was formed. }
+        address:
+          description: An address to compare with the state's record.
+          oneOf:
+            - { type: string }
+            - type: object
+              properties:
+                line1: { type: string }
+                line2: { type: string }
+                city: { type: string }
+                state: { type: string }
+                zip: { type: string }
+        people:
+          type: array
+          maxItems: 10
+          description: Owners or officers to confirm on the record and screen for sanctions.
+          items: { type: string }
+
+    KybReport:
+      type: object
+      properties:
+        success: { type: boolean }
+        summary:
+          type: object
+          required: [status, reasons]
+          properties:
+            status: { type: string, enum: [clear, review, fail] }
+            reasons: { type: array, items: { type: string } }
+            counts: { type: object, additionalProperties: { type: integer } }
+        tasks:
+          type: array
+          items:
+            type: object
+            required: [key, status, message]
+            properties:
+              key: { type: string }
+              category: { type: string }
+              status: { type: string, enum: [success, warning, failure, pending, not_run] }
+              message: { type: string }
+        registration: { type: [object, 'null'] }
+        uccCoverage: { type: boolean }
+        checkedAt: { type: string, format: date-time }
+        notice: { type: string }
+
+    Usage:
+      type: object
+      properties:
+        success: { type: boolean }
+        plan:
+          type: object
+          properties:
+            key: { type: string }
+            name: { type: string }
+            status: { type: string }
+            renewsAt: { type: [string, 'null'] }
+            endsAt: { type: [string, 'null'] }
+        credits:
+          type: object
+          properties:
+            total: { type: integer }
+            used: { type: integer }
+            remaining: { type: integer }
+            resetsAt: { type: [string, 'null'] }
+        overage:
+          type: object
+          properties:
+            enabled: { type: boolean }
+            used: { type: integer }
+            pricePerCredit: { type: [number, 'null'] }
+        asOf: { type: string }
